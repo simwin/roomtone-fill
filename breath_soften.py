@@ -20,7 +20,13 @@
     и не через всплеск (начало слова на «с…», «т…» не съедается);
   • от голоса всегда остаётся зазор: 30 мс после речи, 50 мс до речи.
 НЕ обрабатываются и пишутся в output.check.txt для проверки на слух: шумовые места
-громче обычной речи записи без 3 дБ, длиннее 1,2 с или с 3+ голосовыми кадрами подряд.
+громче обычной речи записи без 3 дБ, длиннее 1,2 с или с 3+ голосовыми кадрами подряд,
+а также ДВА И БОЛЕЕ «вдоха» подряд с зазором меньше 0,6 с (--pair-gap; 0 – отключить).
+Почему (20.11.2026, интервью на английском, дальний микрофон собеседницы): детектор трижды съел
+слово целиком – «harmful», «important» и ещё одно; каждый раз слово было разрезано на два «вдоха»
+почти впритык (зазор 0,08–0,43 с). Придыхание английских [h], [pʰ], [tʰ] – это шум 1–8 кГц без
+гармоник, как у вдоха, а тихие безударные гласные на дальнем микрофоне не дотягивают до порога
+периодичности. Настоящий вдох посреди речи почти всегда одиночный.
 (Смешок звонкий – его отсекает периодичность. «Соседняя речь» там, где говорит только
 собеседница, – её тихий далёкий голос, поэтому сравнивать с ней вдох строже нельзя.)
 
@@ -195,6 +201,24 @@ def detect(F):
     return keep, check
 
 
+def pair_guard(keep, check, gap):
+    """Два и более «вдоха» с зазором < gap с – скорее разрезанное слово: перенести их в проверку."""
+    if gap <= 0 or not keep:
+        return keep, check
+    keep = sorted(keep)
+    out, moved, grp = [], [], [keep[0]]
+    for r in keep[1:] + [None]:
+        if r is not None and r[0] - grp[-1][1] < gap:
+            grp.append(r)
+            continue
+        if len(grp) >= 2:
+            moved += [(s, e, f"{len(grp)} «вдоха» подряд – возможно слово, проверь") for s, e, _ in grp]
+        else:
+            out += grp
+        grp = [r] if r is not None else []
+    return out, sorted(check + moved)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("inp"); ap.add_argument("out")
@@ -202,6 +226,8 @@ def main():
     ap.add_argument("--list-only", action="store_true", help="только найти и записать метки")
     ap.add_argument("--soft", action="store_true", help="не заменять фоном, а приглушать")
     ap.add_argument("--db", type=float, default=None, help="для --soft: на сколько приглушить, дБ")
+    ap.add_argument("--pair-gap", type=float, default=0.6,
+                    help="«вдохи» подряд с зазором меньше этого (с) не трогать, а дать на проверку (0 – отключить)")
     a = ap.parse_args()
 
     sr, raw = wavfile.read(a.inp)
@@ -218,6 +244,10 @@ def main():
     else:
         F = features(x.mean(1) / scale, sr)
         keep, check = detect(F)
+        n0 = len(keep)
+        keep, check = pair_guard(keep, check, a.pair_gap)
+        if len(keep) < n0:
+            print(f"Пары «вдохов» подряд (возможно, слова) – на проверку, не тронуты: {n0 - len(keep)}")
         regs = [(s, e) for s, e, _ in keep]
         open(base + ".check.txt", "w", encoding="utf-8").write(
             "".join(f"{s:.3f}\t{e:.3f}\tпроверь{i} {w}\n" for i, (s, e, w) in enumerate(check, 1)))
